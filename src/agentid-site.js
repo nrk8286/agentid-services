@@ -9573,8 +9573,13 @@ function renderAnalyticsBootstrap(env) {
           properties: eventProperties,
         };
         try {
-          if (window.dataLayer) {
+          if (window.dataLayer && !Array.isArray(eventProperties.items)) {
             window.dataLayer.push(Object.assign({ event: eventName }, eventProperties));
+          } else if (Array.isArray(eventProperties.items) && window.__agentidAnalyticsConfig.googleTagId.startsWith("GTM-")) {
+            window.dataLayer = window.dataLayer || [];
+            window.dataLayer.push({ ecommerce: null });
+            const { items, value, currency } = eventProperties;
+            window.dataLayer.push(Object.assign({ event: eventName, ecommerce: { items, value, currency } }, eventProperties));
           }
           if (!window.__agentidAnalyticsConfig.googleTagId.startsWith("GTM-")
               && window.__agentidAnalyticsConfig.googleAnalyticsId
