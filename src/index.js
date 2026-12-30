@@ -7076,10 +7076,6 @@ function renderDashboard(env, state) {
   const indexNow = indexNowStatus(env);
   const webVitals = webVitalsStatus(env);
   const turnstile = turnstileStatus(env);
-  const sponsorPurchaseScript = renderGooglePurchaseTrackingScript(env, {
-    source: "sponsor_checkout",
-    packages: Object.fromEntries(adPackages(env).map((item) => [item.id, { amount: item.amount, name: item.name }])),
-  });
   const agentCards = (state.latest && Array.isArray(state.latest.agents) ? state.latest.agents : AGENTS).map((agent) => ({
     ...agent,
     running: Number(state.tasks?.byOwner?.[agent.id] || 0),
@@ -7384,7 +7380,6 @@ ${googleTagGatewayBody(env)}
         </article>`).join("")}
       </div>
     </section>
-    ${sponsorPurchaseScript}
   </main>
   <script>
     const form = document.querySelector("#run-form");
@@ -8930,7 +8925,7 @@ ${googleTagGatewayBody(env)}
           <p>${escapeHtml(build.summary)}</p>
           <p>${Number(build.evidenceCount)} public demand signals in this cluster.</p>
           <a class="button link-button sales-funnel-cta" href="/software-builds/${escapeHtml(build.id)}"
-            data-sales-funnel-event="select_offer" data-offer-id="${escapeHtml(build.id)}"
+            data-sales-funnel-event="select_offer" data-offer-id="${escapeHtml(build.id)}" data-offer-name="${escapeHtml(build.name)}"
             data-offer-value="${Number(build.price)}" data-cta-location="software_build_index">Open build</a>
         </article>`).join("")}
       </div>
@@ -9050,7 +9045,7 @@ ${googleTagGatewayBody(env)}
           <p class="lede">${escapeHtml(build.summary)}</p>
           <div class="cta-row">${heroActions}
             <a class="button link-button sales-funnel-cta" href="${escapeHtml(launchKitUrl)}"
-              data-sales-funnel-event="select_offer" data-offer-id="ai_agent_launch_kit"
+              data-sales-funnel-event="select_offer" data-offer-id="ai_agent_launch_kit" data-offer-name="AI Agent Launch Kit"
               data-offer-value="2900" data-cta-location="software_build_downsell">Start with the $29 Launch Kit</a></div>
         </div>
         <div class="panel dark">
@@ -9109,7 +9104,7 @@ function renderSalesFunnelTrackingScript(env, { pageType, offerId = "", offerNam
         var properties = {
           page_type: pageType,
           offer_id: offerId,
-          offer_name: defaultOffer.offerName || offerId,
+          offer_name: (element && element.dataset.offerName) || (offerId === defaultOffer.offerId && defaultOffer.offerName) || offerId,
           offer_type: "software_build",
           value: valueCents / 100,
           currency: "USD",
@@ -9119,6 +9114,15 @@ function renderSalesFunnelTrackingScript(env, { pageType, offerId = "", offerNam
           utm_medium: search.get("utm_medium") || "",
           utm_campaign: search.get("utm_campaign") || "",
         };
+        if (eventName === "view_item" || eventName === "begin_checkout") {
+          if (!offerId || !Number.isFinite(valueCents) || valueCents < 0) return;
+          properties.items = [{
+            item_id: offerId,
+            item_name: properties.offer_name,
+            price: properties.value,
+            quantity: 1,
+          }];
+        }
         if (typeof window.agentidTrackGoogleEvent === "function") {
           window.agentidTrackGoogleEvent(eventName, properties);
         }
@@ -9181,8 +9185,12 @@ function renderAdCheckoutScript() {
           window.agentidTrackGoogleEvent("begin_checkout", {
             value: Number(button.dataset.amount || 0) / 100,
             currency: "USD",
-            item_id: button.dataset.package,
-            item_name: button.dataset.name,
+            items: [{
+              item_id: button.dataset.package,
+              item_name: button.dataset.name || button.dataset.package,
+              price: Number(button.dataset.amount || 0) / 100,
+              quantity: 1,
+            }],
             payment_provider: "paypal"
           });
         }
@@ -9206,34 +9214,6 @@ function renderAdCheckoutScript() {
     document.querySelectorAll(".paypal-buy-button").forEach((button) => {
       button.addEventListener("click", () => openSponsorCheckout(button));
     });
-  </script>`;
-}
-
-function renderGooglePurchaseTrackingScript(env, data) {
-  const tagId = googleTagId(env);
-  if (!tagId) return "";
-  return `<script>
-    (function() {
-      const url = new URL(window.location.href);
-      if (url.searchParams.get("checkout") !== "success") return;
-      if (window.__agentidGooglePurchaseTracked) return;
-      window.__agentidGooglePurchaseTracked = true;
-      const data = ${JSON.stringify(data)};
-      const packageId = url.searchParams.get("package") || data.id || "";
-      const sessionId = url.searchParams.get("session_id") || data.transactionId || packageId || "";
-      const packageInfo = data.packages && packageId ? data.packages[packageId] : data;
-      const amount = Number((packageInfo && packageInfo.amount) || data.amount || 0);
-      const payload = {
-        value: amount / 100,
-        currency: "USD",
-        transaction_id: sessionId,
-        item_id: packageId || data.id || "",
-        item_name: (packageInfo && packageInfo.name) || data.name || "",
-      };
-      if (typeof window.agentidTrackGoogleEvent === "function") {
-        window.agentidTrackGoogleEvent(data.type || "purchase", payload);
-      }
-    })();
   </script>`;
 }
 
@@ -9911,7 +9891,13 @@ function googleMeasurementHead(env) {
       var payload = item.payload || {};
       var eventObject = Object.assign({ event: item.eventName }, payload);
       window.dataLayer = window.dataLayer || [];
-      window.dataLayer.push(eventObject);
+      if (!Array.isArray(payload.items)) {
+        window.dataLayer.push(eventObject);
+      } else if (window.agentidGoogleTagType === "google-tag-manager") {
+        window.dataLayer.push({ ecommerce: null });
+        eventObject.ecommerce = { items: payload.items, value: payload.value, currency: payload.currency };
+        window.dataLayer.push(eventObject);
+      }
       if (window.agentidGoogleTagType !== "google-tag-manager" && typeof window.gtag === "function") {
         window.gtag("event", item.eventName, payload);
       }
